@@ -1,0 +1,364 @@
+
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Uzay Kaçışı — Basit Gelişmiş Versiyon</title>
+<style>
+  :root{
+    --bg:#02030a;
+    --panel:rgba(0,0,0,0.45);
+    --accent:#6cf;
+    --danger:#f66;
+    --text:#eaf6ff;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{background: radial-gradient(ellipse at center, rgba(200,230,255,0.02) 0%, transparent 40%), var(--bg); color:var(--text); display:flex;align-items:center;justify-content:center; }
+  #gameWrap{width:960px;max-width:98vw;background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent); border-radius:12px; box-shadow:0 8px 30px rgba(0,0,0,0.6); overflow:hidden; position:relative;}
+  header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--panel);backdrop-filter:blur(6px);}
+  .title{font-weight:700;letter-spacing:0.6px}
+  .hud{display:flex;gap:8px;align-items:center;font-size:14px}
+  canvas{display:block;background:linear-gradient(180deg,#001021 0%, #00111a 100%); width:100%; height:600px;}
+  #overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;}
+  .menu{pointer-events:auto;background:rgba(2,5,13,0.76);padding:28px;border-radius:10px;text-align:center;min-width:320px}
+  button{background:linear-gradient(180deg,#1a8cff,#0b63e6);border:none;color:white;padding:10px 14px;border-radius:8px;font-weight:600;cursor:pointer;margin-top:10px}
+  .muted{opacity:0.7;font-size:13px;margin-top:8px}
+  .small{font-size:13px;color:#cfeaff}
+  .footer{padding:10px 16px;background:var(--panel);font-size:13px;color:#bfe;display:flex;justify-content:space-between;gap:10px;}
+</style>
+</head>
+<body>
+<div id="gameWrap" role="application" aria-label="Uzay Oyunu">
+  <header>
+    <div class="title">Uzay Kaçışı — Gelişmiş</div>
+    <div class="hud">
+      <div id="score">Skor: 0</div>
+      <div id="lives">Can: 3</div>
+      <div class="small">Kontroller: ← → ↑ ↓ — Hareket • Boşluk — Ateş • P — Duraklat</div>
+    </div>
+  </header>
+
+  <canvas id="game" width="960" height="600"></canvas>
+
+  <div id="overlay">
+    <div id="menu" class="menu">
+      <h2>Uzay Kaçışı</h2>
+      <p class="muted">Asteroidlerden kaç ve onları lazerle yok et. Zamanla hızlanıyor — hayatta kalabildiğin kadar sür!</p>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:10px">
+        <button id="startBtn">Başla</button>
+        <button id="startHardBtn" style="background:linear-gradient(180deg,#ff7b7b,#ff5555)">Zor Mod</button>
+      </div>
+      <div class="muted">Bu oyun, tek dosyalık HTML/JS Canvas örneğidir — görseller programatik çiziliyor.</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div>Yazar: ChatGPT — sana özel</div>
+    <div>Tip: Açık pencerede tam ekran için F11 yap.</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', {alpha:false});
+  const W = canvas.width, H = canvas.height;
+
+  // Game state
+  let score = 0;
+  let lives = 3;
+  let running = false;
+  let paused = false;
+  let difficultyMultiplier = 1;
+
+  // Player
+  const ship = {
+    x: W/2, y: H - 80, w:34, h:44, speed: 6, reload: 0, reloadSpeed: 12, invincible:0
+  };
+
+  // Controls
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.key.toLowerCase()] = true;
+    if(e.key === ' '){ e.preventDefault(); } // prevent scroll
+    if(e.key.toLowerCase() === 'p'){ paused = !paused; if(paused) showPause(); else hidePause(); }
+  });
+  window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+  // Entities
+  const lasers = [];
+  const asteroids = [];
+  let spawnTimer = 0;
+  let spawnInterval = 60; // frames
+
+  // UI refs
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+  const overlay = document.getElementById('overlay');
+  const menu = document.getElementById('menu');
+  document.getElementById('startBtn').addEventListener('click', () => startGame(false));
+  document.getElementById('startHardBtn').addEventListener('click', () => startGame(true));
+
+  function startGame(hard=false){
+    score = 0; lives = 3; running = true; paused = false;
+    difficultyMultiplier = hard ? 1.6 : 1;
+    ship.x = W/2; ship.y = H - 80; ship.invincible = 60;
+    lasers.length = 0; asteroids.length = 0;
+    spawnTimer = 0; spawnInterval = 50;
+    overlay.style.display = 'none';
+    requestAnimationFrame(loop);
+  }
+
+  function gameOver(){
+    running = false;
+    overlay.style.display = 'flex';
+    menu.innerHTML = `<h2>Oyun Bitti</h2>
+      <p class="muted">Skorun: ${score}</p>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:10px">
+        <button id="retry">Tekrar</button>
+        <button id="menuBtn" style="background:linear-gradient(180deg,#888,#666)">Ana Menü</button>
+      </div>
+      <div class="muted" style="margin-top:8px">Github Pages veya Netlify'a yükleyerek paylaşabilirsin — istersen adım adım yardımcı olurum.</div>
+    `;
+    overlay.querySelector('#retry').addEventListener('click', () => startGame(false));
+    overlay.querySelector('#menuBtn').addEventListener('click', () => {
+      overlay.style.display = 'flex';
+      menu.innerHTML = document.getElementById('menuTemplate') ? document.getElementById('menuTemplate').innerHTML : defaultMenuHTML();
+    });
+  }
+
+  function showPause(){
+    overlay.style.display = 'flex';
+    menu.innerHTML = `<h2>Duraklatıldı</h2><p class="muted">Tekrar devam etmek için P'ye bas.</p>`;
+  }
+  function hidePause(){ overlay.style.display = 'none'; menu.innerHTML = defaultMenuHTML(); }
+
+  // Keep default menu template for restoring
+  const defaultMenuHTML = () => `<h2>Uzay Kaçışı</h2>
+      <p class="muted">Asteroidlerden kaç ve onları lazerle yok et. Zamanla hızlanıyor — hayatta kalabildiğin kadar sür!</p>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:10px">
+        <button id="startBtn">Başla</button>
+        <button id="startHardBtn" style="background:linear-gradient(180deg,#ff7b7b,#ff5555)">Zor Mod</button>
+      </div>
+      <div class="muted">Bu oyun, tek dosyalık HTML/JS Canvas örneğidir — görseller programatik çiziliyor.</div>`;
+
+  // Draw helpers (programmatic sprites)
+  function drawShip(x,y,inv){
+    ctx.save();
+    ctx.translate(x,y);
+    // body
+    ctx.beginPath();
+    ctx.moveTo(0,-18);
+    ctx.lineTo(14,12);
+    ctx.lineTo(6,8);
+    ctx.lineTo(-6,8);
+    ctx.lineTo(-14,12);
+    ctx.closePath();
+    ctx.fillStyle = inv ? 'rgba(140,220,255,0.85)' : '#8fe';
+    ctx.fill();
+    // cockpit
+    ctx.beginPath();
+    ctx.ellipse(0,-4,6,4,0,0,Math.PI*2);
+    ctx.fillStyle = '#114';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawAsteroid(a){
+    ctx.save();
+    ctx.translate(a.x,a.y);
+    ctx.rotate(a.rot);
+    ctx.beginPath();
+    const r = a.size;
+    for(let i=0;i<8;i++){
+      const ang = i*Math.PI*2/8;
+      const rad = r * (0.75 + 0.5*Math.sin(i*3+a.seed));
+      const px = Math.cos(ang)*rad, py = Math.sin(ang)*rad;
+      if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#7b6e5a';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawLaser(l){
+    ctx.fillRect(l.x-2, l.y-10, 4, 14);
+  }
+
+  // Spawn asteroids
+  function spawnAsteroid(){
+    const size = 16 + Math.random()*36;
+    const x = Math.random()*(W-80)+40;
+    const y = -size;
+    const speed = (1.2 + Math.random()*1.8) * difficultyMultiplier + score*0.002;
+    asteroids.push({x,y,size,vy:speed,rot:Math.random()*Math.PI*2,rotSpeed:(Math.random()-0.5)*0.02,seed:Math.random()*10});
+  }
+
+  function update(){
+    if(!running || paused) return;
+
+    // Player movement
+    if(keys['arrowleft'] || keys['a']) ship.x -= ship.speed;
+    if(keys['arrowright']|| keys['d']) ship.x += ship.speed;
+    if(keys['arrowup'] || keys['w']) ship.y -= ship.speed;
+    if(keys['arrowdown']|| keys['s']) ship.y += ship.speed;
+    // clamp
+    ship.x = Math.max(20, Math.min(W-20, ship.x));
+    ship.y = Math.max(20, Math.min(H-20, ship.y));
+
+    // shooting
+    if(ship.reload>0) ship.reload--;
+    if((keys[' '] || keys['space']) && ship.reload===0){
+      ship.reload = Math.max(6, ship.reloadSpeed - Math.floor(score/50));
+      lasers.push({x:ship.x, y:ship.y-26, vy:-10});
+    }
+
+    // update lasers
+    for(let i=lasers.length-1;i>=0;i--){
+      const l = lasers[i];
+      l.y += l.vy;
+      if(l.y < -20) lasers.splice(i,1);
+    }
+
+    // spawn asteroids with increasing rate
+    spawnTimer++;
+    const interval = Math.max(12, spawnInterval - Math.floor(score/30));
+    if(spawnTimer > interval){
+      spawnTimer = 0;
+      spawnAsteroid();
+    }
+
+    // update asteroids
+    for(let i=asteroids.length-1;i>=0;i--){
+      const a = asteroids[i];
+      a.y += a.vy;
+      a.rot += a.rotSpeed;
+      // offscreen
+      if(a.y - a.size > H+40){ asteroids.splice(i,1); continue; }
+      // collision with lasers
+      for(let j=lasers.length-1;j>=0;j--){
+        const l = lasers[j];
+        const dx = l.x - a.x, dy = l.y - a.y;
+        if(dx*dx + dy*dy < (a.size+4)*(a.size+4)){
+          // hit
+          lasers.splice(j,1);
+          a.size -= 8 + Math.random()*12;
+          if(a.size < 12){
+            // destroyed
+            score += Math.max(5, Math.round(20 - (a.size||0)));
+            explode(a.x,a.y);
+            asteroids.splice(i,1);
+          } else {
+            score += 3;
+          }
+          break;
+        }
+      }
+      // collision with ship
+      const dx = ship.x - a.x, dy = ship.y - a.y;
+      if(dx*dx + dy*dy < (a.size + 16)*(a.size + 16)){
+        if(ship.invincible <= 0){
+          lives--;
+          ship.invincible = 90;
+          explode(ship.x, ship.y);
+          asteroids.splice(i,1);
+          if(lives <= 0){ gameOver(); return; }
+        }
+      }
+    }
+
+    if(ship.invincible>0) ship.invincible--;
+    // difficulty creeping
+    if(score > 0 && score % 100 === 0){
+      difficultyMultiplier += 0.001;
+    }
+
+    // update UI
+    scoreEl.textContent = 'Skor: ' + score;
+    livesEl.textContent = 'Can: ' + lives;
+  }
+
+  function explode(x,y){
+    // simple particle burst (no external sound)
+    for(let i=0;i<18;i++){
+      const ang = Math.random()*Math.PI*2;
+      particles.push({x,y,vx:Math.cos(ang)*(2+Math.random()*3), vy:Math.sin(ang)*(2+Math.random()*3), life:30+Math.random()*30});
+    }
+  }
+
+  const particles = [];
+  function updateParticles(){
+    for(let i=particles.length-1;i>=0;i--){
+      const p = particles[i];
+      p.x += p.vx; p.y += p.vy;
+      p.vy += 0.12;
+      p.life--;
+      if(p.life <= 0) particles.splice(i,1);
+    }
+  }
+
+  function render(){
+    // clear
+    ctx.fillStyle = '#00121c';
+    ctx.fillRect(0,0,W,H);
+
+    // starfield background (parallax)
+    for(let i=0;i<100;i++){
+      const sx = (i*123 % W);
+      const sy = (i*71 % H);
+      const r = (i%7===0)?1.6:0.9;
+      ctx.fillStyle = (i%10===0) ? '#aaffff' : '#88d';
+      ctx.fillRect((sx + (score*0.1*i)) % W, (sy + (score*0.02*i)) % H, r, r);
+    }
+
+    // draw ship
+    drawShip(ship.x, ship.y, ship.invincible > 0);
+
+    // lasers
+    ctx.fillStyle = '#9ff';
+    for(const l of lasers) drawLaser(l);
+
+    // asteroids
+    for(const a of asteroids) drawAsteroid(a);
+
+    // particles
+    for(const p of particles){
+      ctx.globalAlpha = Math.max(0, p.life/60);
+      ctx.fillStyle = '#ffcc88';
+      ctx.fillRect(p.x, p.y, 3, 3);
+      ctx.globalAlpha = 1;
+    }
+
+    // HUD overlay small
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.fillRect(8,8,160,38);
+    ctx.fillStyle = '#cdf';
+    ctx.font = '14px system-ui, Arial';
+    ctx.fillText('Skor: ' + score, 16, 28);
+  }
+
+  function loop(){
+    update();
+    updateParticles();
+    render();
+    if(running && !paused) requestAnimationFrame(loop);
+  }
+
+  // start paused until user clicks start
+  overlay.style.display = 'flex';
+  // attach default start buttons (since menu innerHTML replaced later)
+  // store template
+  const menuTemplate = document.createElement('template');
+  menuTemplate.id = 'menuTemplate';
+  menuTemplate.innerHTML = defaultMenuHTML();
+  document.body.appendChild(menuTemplate);
+
+  // initial draw
+  render();
+
+})();
+</script>
+</body>
+</html>
